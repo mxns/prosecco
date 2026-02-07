@@ -14,5 +14,7 @@ Override this limiting with the universal argument.
 
 ### How to use
 
-The minor `prosecco-mode` hijacks the standard buffer keymaps `C-x b` and `C-x k` to their `prosecco` equivalents, for minimal cognitive overhead, but it is totally fine to use one-off `prosecco`
-commands without enabling the mode. 
+The minor `prosecco-mode` hijacks the standard buffer keymaps `C-x b` and `C-x k` and binds them to their `prosecco` equivalents, for minimal cognitive overhead. 
+But it is totally fine to bind `prosecco` commands to any keys without enabling the mode. 
+
+The `prosecco-prefix-map` mirrors the `project-prefix-map`, replacing a few commands with ther `prosecco` equivalents. `prosecco-mode` binds this prefix map to `C-x p`.
