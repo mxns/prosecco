@@ -1,4 +1,4 @@
-;11;; prosecco.el --- minimal variation on the `project' package -*- lexical-binding: t; -*-
+;;; prosecco.el --- minimal variation on the `project' package -*- lexical-binding: t; -*-
 
 ;; Author: Måns Rolandi <mxns@users.noreply.github.com>
 ;; Version: 0.1.0
@@ -106,7 +106,8 @@ switches to the most recent buffer in the chosen project."
                  (mapcar (lambda (buf)
                            (when-let ((proj (with-current-buffer buf
                                               (project-current))))
-                             (project-root proj)))
+                             (when (project--buffer-check buf project-kill-buffer-conditions)
+                               (project-root proj))))
                          (buffer-list)))))
          (current-root (when-let ((proj (project-current)))
                          (project-root proj)))
