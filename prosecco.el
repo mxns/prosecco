@@ -152,6 +152,44 @@ switches to the most recent buffer in the chosen project."
     (message "Not in a project")))
 
 ;;;###autoload
+(defun prosecco-revert-project ()
+  "Revert all file buffers in the current project.
+For modified buffers, prompt with y (revert), n (skip), or ! (revert all
+remaining without confirming)."
+  (interactive)
+  (if-let ((proj (project-current)))
+      (let* ((project-bufs (project-buffers proj))
+             (file-bufs
+              (seq-filter #'buffer-file-name project-bufs))
+             (reverted 0)
+             (skipped 0)
+             (revert-all nil))
+        (if (null file-bufs)
+            (message "No file buffers in project")
+          (dolist (buf file-bufs)
+            (with-current-buffer buf
+              (cond
+               ((not (buffer-modified-p buf))
+                (revert-buffer-quick)
+                (setq reverted (1+ reverted)))
+               (revert-all
+                (revert-buffer-quick)
+                (setq reverted (1+ reverted)))
+               (t
+                (pcase (read-char-choice
+                        (format "Buffer %s modified; revert? (y/n/!) " (buffer-name buf))
+                        '(?y ?n ?!))
+                  (?y (revert-buffer-quick)
+                      (setq reverted (1+ reverted)))
+                  (?n (setq skipped (1+ skipped)))
+                  (?! (setq revert-all t)
+                      (revert-buffer-quick)
+                      (setq reverted (1+ reverted))))))))
+          (message "Reverted %d, skipped %d buffer%s"
+                   reverted skipped (if (= (+ reverted skipped) 1) "" "s"))))
+    (message "Not in a project")))
+
+;;;###autoload
 (defun prosecco-kill-project (arg)
   "Kill the buffers belonging to the current project.
 Only the buffers that match a condition in
