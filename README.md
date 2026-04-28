@@ -20,7 +20,7 @@ If you find yourself switching a lot between projects, you might find the defaul
 
 ## How
 
-The minor `prosecco-mode` hijacks the standard buffer keymaps `C-x b` and `C-x k` and binds them to their `prosecco` equivalents, for minimal cognitive overhead. 
-But it is totally fine to bind `prosecco` commands to any keys without enabling the mode. 
+The minor `prosecco-mode` hijacks the standard buffer keymaps `C-x b` and `C-x k` and binds them to their `prosecco` equivalents, for minimal cognitive overhead. Use `C-u C-x b` to bypass `prosecco` and switch to any open buffer.
+It is also totally fine to bind `prosecco` commands to any keys without enabling the mode. 
 
 The `prosecco-prefix-map` mirrors the `project-prefix-map`, replacing a few commands with ther `prosecco` equivalents. `prosecco-mode` binds this prefix map to `C-x p`.
