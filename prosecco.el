@@ -63,6 +63,8 @@ Falls back through: recent buffer → recent file → projectfind-file."
            (project-prompt-project-dir))))
   (setq project-path (or project-current-directory-override
                          project-path))
+  (unless (and (stringp project-path) (not (string-empty-p project-path)))
+    (user-error "No project directory selected"))
   (let* ((expanded-project-path (expand-file-name project-path))
          ;; Buffers in most-recently-used order
          (project-buffers (seq-filter
