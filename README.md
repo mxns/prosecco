@@ -20,7 +20,10 @@ If you find yourself switching a lot between projects, you might find the defaul
 
 ## How
 
-The minor `prosecco-mode` hijacks the standard buffer keymaps `C-x b` and `C-x k` and binds them to their `prosecco` equivalents, for minimal cognitive overhead. Use `C-u C-x b` to bypass `prosecco` and switch to any open buffer.
-It is also totally fine to bind `prosecco` commands to any keys without enabling the mode. 
+The minor `prosecco-mode` hijacks the standard buffer keymaps `C-x b` and `C-x k` and binds them to their `prosecco` equivalents, for minimal cognitive overhead. `C-x b` offers the current project's buffers (via the built-in `project-switch-to-buffer`); use `C-u C-x b` to bypass `prosecco` and switch to any open buffer.
+
+The mode also sets the built-in `switch-to-prev-buffer-skip`, so that whenever Emacs picks the next buffer for a window — after burying or killing a buffer, quitting a window, or with `previous-buffer` / `next-buffer` — it stays within the current project. When nothing in the project is left to show, Emacs closes a split window and leaves a sole window as it is.
+
+It is also totally fine to bind `prosecco` commands to any keys without enabling the mode. To show the project name in the mode line, use the built-in `project-mode-line`.
 
 The `prosecco-prefix-map` mirrors the `project-prefix-map`, replacing a few commands with ther `prosecco` equivalents. `prosecco-mode` binds this prefix map to `C-x p`.

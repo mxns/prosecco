@@ -2,7 +2,7 @@
 
 ;; Author: Måns Rolandi <mxns@users.noreply.github.com>
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1"))
+;; Package-Requires: ((emacs "29.1") (project "0.12.0"))
 ;; Keywords: convenience, project
 ;; URL: https://github.com/mxns/prosecco
 
@@ -10,21 +10,26 @@
 
 ;; Prosecco provides project-aware buffer management commands that integrate
 ;; with Emacs' built-in `project' package.  It offers smarter project switching,
-;; buffer switching, killing, and window management that prefers buffers from the current project.
+;; buffer switching and killing, and keeps windows within the current project
+;; when a buffer is killed, buried or quit.
 ;;
 ;; Features:
-;; - `prosecco-switch-to-buffer': Switch to project or orphan buffers
-;; - `prosecco-kill-buffer': Kill buffer, preferring project buffers next (with prefix: other buffers in project)
-;; - `prosecco-bury-buffer': Bury buffer, preferring project buffers next
-;; - `prosecco-quit-window': Quit window, preferring project buffers next
+;; - `prosecco-switch-to-buffer': Switch to a buffer of the current project
+;;   (with prefix, or outside a project: any buffer)
+;; - `prosecco-kill-buffer': Kill buffer, showing another project buffer next
+;;   (with prefix: kill the other buffers in the project)
 ;; - `prosecco-switch-project': Open project, while auto-selecting the most recent buffer
 ;; - `prosecco-select-project': Select open project, while auto-selecting the most recent buffer
 ;; - `prosecco-save-project': Save all modified file buffers in the current project
+;; - `prosecco-revert-project': Revert all file buffers in the current project
 ;; - `prosecco-kill-project': Kill buffers in the current project (with prefix: kill buffers in other projects)
-;; - Mode-line indicator showing current project name
 ;;
-;; Enable `prosecco-mode' to remap standard buffer commands to their
-;; prosecco equivalents.
+;; Enable `prosecco-mode' to bind `C-x b', `C-x k' and `C-x p' to their
+;; prosecco equivalents, and to make Emacs stay within the current project
+;; when it picks the next buffer for a window: after burying or killing a
+;; buffer, quitting a window, or with `previous-buffer' / `next-buffer'.
+;;
+;; For the project name in the mode line, see `project-mode-line'.
 
 ;;; Code:
 
@@ -40,17 +45,6 @@
   :group 'project
   :prefix "prosecco-")
 
-(defun prosecco-mode-line ()
-  "Return project name for mode-line."
-  (let ((project (project-current)))
-    (when project
-      (propertize
-       (concat " ["
-               (file-name-nondirectory
-                (directory-file-name (project-root project)))
-               "]")
-       'face 'font-lock-keyword-face))))
-
 ;;;###autoload
 (defun prosecco-switch-project (&optional project-path)
   "Switch to the most recently used buffer in the target project.
@@ -65,16 +59,13 @@ Falls back through: recent buffer → recent file → projectfind-file."
                          project-path))
   (unless (and (stringp project-path) (not (string-empty-p project-path)))
     (user-error "No project directory selected"))
-  (let* ((expanded-project-path (expand-file-name project-path))
-         ;; Buffers in most-recently-used order
-         (project-buffers (seq-filter
-                           (lambda (buf)
-                             (let ((file (buffer-file-name buf)))
-                               (and file
-                                    (string-prefix-p expanded-project-path
-                                                     (expand-file-name file)))))
-                           (buffer-list)))
-         (most-recent-buffer (car project-buffers)))
+  (let* ((expanded-project-path
+          (file-name-as-directory (expand-file-name project-path)))
+         (project (project-current nil expanded-project-path))
+         ;; `project-buffers' keeps the most-recently-used order.
+         (most-recent-buffer
+          (and project
+               (seq-find #'buffer-file-name (project-buffers project)))))
     (cond
      (most-recent-buffer
       (switch-to-buffer most-recent-buffer)
@@ -106,51 +97,35 @@ switches to the most recent buffer in the chosen project."
           (delete-dups
            (delq nil
                  (mapcar (lambda (buf)
-                           (when-let ((proj (with-current-buffer buf
+                           (when-let* ((proj (with-current-buffer buf
                                               (project-current))))
                              (when (project--buffer-check buf project-kill-buffer-conditions)
                                (project-root proj))))
                          (buffer-list)))))
-         (current-root (when-let ((proj (project-current)))
+         (current-root (when-let* ((proj (project-current)))
                          (project-root proj)))
          (other-projects (remove current-root open-projects)))
     (if (null other-projects)
         (message "No other open projects")
-      (let* ((annotate (lambda (path)
-                         (format "  %s" (abbreviate-file-name path))))
-             (candidates (mapcar (lambda (path)
-                                   (cons (file-name-nondirectory
-                                          (directory-file-name path))
-                                         path))
-                                 other-projects))
-             (selected (completing-read
-                        "Switch to open project: "
-                        (lambda (string pred action)
-                          (if (eq action 'metadata)
-                              `(metadata
-                                (annotation-function . ,(lambda (name)
-                                                          (funcall annotate (cdr (assoc name candidates))))))
-                            (complete-with-action action candidates string pred)))
-                        nil t)))
-        (prosecco-switch-project (cdr (assoc selected candidates)))))))
+      (let ((other-dirs (mapcar #'prosecco--normalize-dir other-projects)))
+        (prosecco-switch-project
+         (project-prompt-project-name
+          "Switch to open project"
+          (lambda (root)
+            (member (prosecco--normalize-dir root) other-dirs))
+          t))))))
+
+(defun prosecco--normalize-dir (dir)
+  "Return DIR expanded and with a trailing slash, for comparing roots."
+  (file-name-as-directory (expand-file-name dir)))
 
 ;;;###autoload
 (defun prosecco-save-project ()
-  "Save all modified file buffers in the current project."
+  "Save all modified file buffers in the current project, without asking.
+Like `project-save-some-buffers' with a prefix argument."
   (interactive)
-  (if-let ((proj (project-current)))
-      (let* ((project-bufs (project-buffers proj))
-             (modified-file-bufs
-              (seq-filter (lambda (buf)
-                            (and (buffer-file-name buf)
-                                 (buffer-modified-p buf)))
-                          project-bufs))
-             (count (length modified-file-bufs)))
-        (if (zerop count)
-            (message "No modified buffers in project")
-          (dolist (buf modified-file-bufs)
-            (with-current-buffer buf (save-buffer)))
-          (message "Saved %d buffer%s" count (if (= count 1) "" "s"))))
+  (if (project-current)
+      (project-save-some-buffers t)
     (message "Not in a project")))
 
 ;;;###autoload
@@ -159,7 +134,7 @@ switches to the most recent buffer in the chosen project."
 For modified buffers, prompt with y (revert), n (skip), or ! (revert all
 remaining without confirming)."
   (interactive)
-  (if-let ((proj (project-current)))
+  (if-let* ((proj (project-current)))
       (let* ((project-bufs (project-buffers proj))
              (file-bufs
               (seq-filter #'buffer-file-name project-bufs))
@@ -200,12 +175,12 @@ argument ARG, kill the buffers belonging to all other projects
 instead, using the same conditions."
   (interactive "P")
   (if arg
-      (if-let ((current-proj (project-current)))
+      (if-let* ((current-proj (project-current)))
           (let* ((current-root (project-root current-proj))
                  (other-project-bufs
                   (seq-filter
                    (lambda (buf)
-                     (when-let ((buf-proj (with-current-buffer buf
+                     (when-let* ((buf-proj (with-current-buffer buf
                                             (project-current))))
                        ;; Buffer belongs to a different project
                        (and (not (equal (project-root buf-proj) current-root))
@@ -279,133 +254,23 @@ If no project buffers remain, invoke `project-find-file'."
                 (kill-buffer buffer-to-kill)))))))))
 
 ;;;###autoload
-(defun prosecco-switch-to-buffer (buffer-or-name &optional _arg)
-  "Switch to a buffer from current project or one not belonging to any project.
-If not in a project, falls back to standard `switch-to-buffer'.
-With prefix argument ARG, use standard `switch-to-buffer' unconditionally.
-BUFFER-OR-NAME is the buffer to switch to."
-  (interactive
-   (if current-prefix-arg
-       (list (read-buffer "Switch to buffer: " (other-buffer (current-buffer))) t)
-     (list (prosecco--read-project-or-orphan-buffer) nil)))
-  (switch-to-buffer buffer-or-name))
-
-
-(defun prosecco--read-project-or-orphan-buffer ()
-  "Read a buffer belonging to current project or no project at all.
-If not in a project, falls back to standard `read-buffer'."
-  (let ((pr (project-current)))
-    (if (not pr)
-        (read-buffer "Switch to buffer: " (other-buffer (current-buffer)) nil)
-      (let* ((current-buffer (current-buffer))
-             (other-buffer (other-buffer current-buffer))
-             (other-name (buffer-name other-buffer))
-             (project-bufs (project-buffers pr))
-             (predicate
-              (lambda (buffer)
-                ;; BUFFER is (BUF-NAME . BUF-OBJ)
-                (let ((buf (cdr buffer)))
-                  (and (not (project--buffer-check buf project-ignore-buffer-conditions))
-                       (or (memq buf project-bufs)
-                           ;; Buffer belongs to no project
-                           (null (with-current-buffer buf
-                                   (project-current nil))))))))
-             (buffer (read-buffer
-                      "Switch to buffer: "
-                      (when (funcall predicate (cons other-name other-buffer))
-                        other-name)
-                      nil
-                      predicate)))
-        (if (or (get-buffer buffer)
-                (file-in-directory-p default-directory (project-root pr)))
-            buffer
-          (let ((default-directory (project-root pr)))
-            (get-buffer-create buffer)))))))
-
-
-(defun prosecco--next-project-or-orphan-buffer (exclude-buffer project)
-  "Find next buffer to show, excluding EXCLUDE-BUFFER.
-Prefers PROJECT buffers, then orphan buffers (no project).
-Returns nil if no suitable buffer found."
-  (let* ((project-bufs (project-buffers project))
-         (valid-buf-p
-          (lambda (buf)
-            (and (not (eq buf exclude-buffer))
-                 (not (project--buffer-check buf project-ignore-buffer-conditions)))))
-         (next-project-buf
-          (seq-find (lambda (buf)
-                      (and (funcall valid-buf-p buf)
-                           (memq buf project-bufs)))
-                    (buffer-list)))
-         (next-orphan-buf
-          (seq-find (lambda (buf)
-                      (and (funcall valid-buf-p buf)
-                           (null (with-current-buffer buf (project-current nil)))))
-                    (buffer-list))))
-    (or next-project-buf next-orphan-buf)))
-
-;;;###autoload
-(defun prosecco-bury-buffer ()
-  "Bury current buffer and switch to next project buffer, or orphan if none.
-If not in a project, falls back to standard `bury-buffer'.
-Project buffers are preferred; orphan buffers (those not belonging to any
-project) are used as fallback.  Both respect `project-ignore-buffer-conditions'."
-  (interactive)
-  (let ((pr (project-current)))
-    (if (not pr)
-        (bury-buffer)
-      (let* ((current (current-buffer))
-             (next-buf (prosecco--next-project-or-orphan-buffer current pr)))
-        (if next-buf
-            (progn
-              (switch-to-buffer next-buf)
-              (bury-buffer current))
-          (bury-buffer))))))
-
-;;;###autoload
-(defun prosecco-quit-window (&optional kill window)
-  "Quit WINDOW, using prosecco buffer selection when in a project.
-WINDOW defaults to the selected window.  With prefix argument KILL,
-kill the buffer instead of burying it.
-
-When in a project, prefers showing project buffers, then orphan buffers.
-When not in a project, falls back to standard `quit-window'.
-Dedicated windows are deleted when possible, preserving standard behavior."
+(defun prosecco-switch-to-buffer (arg)
+  "Switch to a buffer of the current project, with `project-switch-to-buffer'.
+Outside a project, or with prefix argument ARG, choose from all buffers."
   (interactive "P")
-  (setq window (or window (selected-window)))
-  (let* ((buffer (window-buffer window))
-         (pr (with-current-buffer buffer (project-current))))
-    (if (not pr)
-        ;; Not in a project - standard behavior
-        (quit-window kill window)
-      ;; In a project - custom buffer selection
-      (with-current-buffer buffer
-        (run-hooks 'quit-window-hook))
-      (let ((dedicated (window-dedicated-p window)))
-        (cond
-         ;; Try to delete dedicated windows (not side windows)
-         ((and dedicated (not (eq dedicated 'side))
-               (window--delete window 'dedicated kill))
-          ;; Window was deleted, handle buffer
-          (if kill
-              (kill-buffer buffer)
-            (bury-buffer buffer)))
-         ;; Window survives - use our buffer selection
-         (t
-          (let ((next-buf (prosecco--next-project-or-orphan-buffer buffer pr)))
-            (if next-buf
-                (progn
-                  (set-window-buffer window next-buf)
-                  ;; Clear quit-restore since we're taking over
-                  (set-window-parameter window 'quit-restore nil)
-                  ;; Restore side dedication if needed
-                  (when (eq dedicated 'side)
-                    (set-window-dedicated-p window 'side))
-                  (if kill
-                      (kill-buffer buffer)
-                    (bury-buffer buffer)))
-              ;; No suitable buffer - fall back to standard
-              (quit-restore-window window (if kill 'kill 'bury))))))))))
+  (call-interactively (if (or arg (not (project-current)))
+                          #'switch-to-buffer
+                        #'project-switch-to-buffer)))
+
+(defun prosecco--skip-other-project-buffer (window buffer _bury-or-kill)
+  "Non-nil if BUFFER is outside the project of WINDOW's current buffer.
+Used as `switch-to-prev-buffer-skip' by `prosecco-mode'.  When nothing in
+the project is left to show, Emacs does not switch: a split window is
+closed and a sole window keeps its buffer (a killed buffer is replaced
+by whatever Emacs picks)."
+  (when-let* ((project (with-current-buffer (window-buffer window)
+                         (project-current))))
+    (not (memq buffer (project-buffers project)))))
 
 (defvar prosecco-prefix-map
   (let ((map (make-sparse-keymap)))
@@ -433,13 +298,19 @@ Dedicated windows are deleted when possible, preserving standard behavior."
 Mirrors `project-prefix-map' but uses prosecco functions for
 `project-switch-to-buffer' and `project-switch-project'.")
 
+(defvar prosecco--saved-skip nil
+  "Value of `switch-to-prev-buffer-skip' before `prosecco-mode' was enabled.")
+
 ;;;###autoload
 (define-minor-mode prosecco-mode
   "Minor mode for project-aware buffer management.
-Remaps standard buffer commands to prosecco equivalents that prefer
-project buffers, with orphan buffers as fallback.
+Binds `C-x b', `C-x k' and `C-x p' to their prosecco equivalents.
 
-When enabled, adds a mode-line indicator showing the current project name."
+Also sets `switch-to-prev-buffer-skip', so that when Emacs picks the
+next buffer for a window that shows a project buffer (after burying or
+killing it, quitting the window, or with `previous-buffer' and
+`next-buffer'), it only picks buffers of the same project.  Disabling
+the mode restores the previous value."
   :global t
   :group 'prosecco
   :keymap
@@ -447,12 +318,13 @@ When enabled, adds a mode-line indicator showing the current project name."
     (keymap-set map "C-x b" #'prosecco-switch-to-buffer)
     (keymap-set map "C-x k" #'prosecco-kill-buffer)
     (keymap-set map "C-x p" prosecco-prefix-map)
-    (keymap-set map "<remap> <quit-window>" #'prosecco-quit-window)
     map)
   (if prosecco-mode
-      (add-to-list 'mode-line-misc-info '(:eval (prosecco-mode-line)) t)
-    (setq mode-line-misc-info
-          (delete '(:eval (prosecco-mode-line)) mode-line-misc-info))))
+      (unless (eq switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer)
+        (setq prosecco--saved-skip switch-to-prev-buffer-skip
+              switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer))
+    (when (eq switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer)
+      (setq switch-to-prev-buffer-skip prosecco--saved-skip))))
 
 (provide 'prosecco)
 ;;; prosecco.el ends here
