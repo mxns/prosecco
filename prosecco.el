@@ -45,15 +45,47 @@
   :group 'project
   :prefix "prosecco-")
 
+(defun prosecco--dir-root (dir)
+  "Return the expanded root of the project of DIR, or nil if none.
+Never opens a closed Tramp connection: with `non-essential' set, a
+remote DIR whose connection is gone counts as having no project."
+  (let ((non-essential t))
+    (when-let* ((project (project-current nil dir)))
+      (file-name-as-directory (expand-file-name (project-root project))))))
+
 (defun prosecco--own-project-dir-p (dir root)
   "Non-nil if the project of DIR has ROOT as its root.
 ROOT is an expanded directory name.  A directory inside a project nested
 under ROOT (a separate repository checked out inside it) belongs to that
 nested project, so this returns nil for it, unlike a plain path prefix
 check or `project-buffers'."
-  (when-let* ((project (project-current nil dir)))
-    (equal (file-name-as-directory (expand-file-name (project-root project)))
-           root)))
+  (equal (prosecco--dir-root dir) root))
+
+(defun prosecco--skip-nested-project-buffers (fn project)
+  "Call FN on PROJECT, leaving out buffers of projects nested in it.
+Around advice for `project-buffers', added by `prosecco-mode'.  The
+built-in VC backend returns every buffer under the project root, except
+in Git submodules, so a separate repository checked out inside the
+project counts as part of it.  This keeps a buffer only when its own
+project is PROJECT.  A buffer whose project cannot be determined is kept.
+Lookups are made once per directory."
+  (let ((buffers (funcall fn project))
+        (root (file-name-as-directory
+               (expand-file-name (project-root project))))
+        (seen (make-hash-table :test #'equal)))
+    (seq-filter
+     (lambda (buf)
+       (let ((dir (file-name-as-directory
+                   (expand-file-name
+                    (buffer-local-value 'default-directory buf)))))
+         (or (equal dir root)
+             (let ((own (gethash dir seen 'unknown)))
+               (when (eq own 'unknown)
+                 (let ((dir-root (prosecco--dir-root dir)))
+                   (setq own (or (null dir-root) (equal dir-root root)))
+                   (puthash dir own seen)))
+               own))))
+     buffers)))
 
 ;;;###autoload
 (defun prosecco-switch-project (&optional project-path)
@@ -306,7 +338,9 @@ closed and a sole window keeps its buffer (a killed buffer is replaced
 by whatever Emacs picks)."
   (when-let* ((project (with-current-buffer (window-buffer window)
                          (project-current))))
-    (not (memq buffer (project-buffers project)))))
+    (not (prosecco--own-project-dir-p
+          (buffer-local-value 'default-directory buffer)
+          (file-name-as-directory (expand-file-name (project-root project)))))))
 
 (defvar prosecco-prefix-map
   (let ((map (make-sparse-keymap)))
@@ -346,7 +380,13 @@ Also sets `switch-to-prev-buffer-skip', so that when Emacs picks the
 next buffer for a window that shows a project buffer (after burying or
 killing it, quitting the window, or with `previous-buffer' and
 `next-buffer'), it only picks buffers of the same project.  Disabling
-the mode restores the previous value."
+the mode restores the previous value.
+
+And advises `project-buffers' so that a project's buffers leave out
+those of projects nested inside it (see
+`prosecco--skip-nested-project-buffers'), for prosecco's commands and
+the built-in ones alike, such as `project-switch-to-buffer' and
+`project-kill-buffers'."
   :global t
   :group 'prosecco
   :keymap
@@ -356,11 +396,15 @@ the mode restores the previous value."
     (keymap-set map "C-x p" prosecco-prefix-map)
     map)
   (if prosecco-mode
-      (unless (eq switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer)
-        (setq prosecco--saved-skip switch-to-prev-buffer-skip
-              switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer))
+      (progn
+        (unless (eq switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer)
+          (setq prosecco--saved-skip switch-to-prev-buffer-skip
+                switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer))
+        (advice-add 'project-buffers :around
+                    #'prosecco--skip-nested-project-buffers))
     (when (eq switch-to-prev-buffer-skip #'prosecco--skip-other-project-buffer)
-      (setq switch-to-prev-buffer-skip prosecco--saved-skip))))
+      (setq switch-to-prev-buffer-skip prosecco--saved-skip))
+    (advice-remove 'project-buffers #'prosecco--skip-nested-project-buffers)))
 
 (provide 'prosecco)
 ;;; prosecco.el ends here
