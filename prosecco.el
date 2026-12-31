@@ -107,17 +107,26 @@ switches to the most recent buffer in the chosen project."
          (other-projects (remove current-root open-projects)))
     (if (null other-projects)
         (message "No other open projects")
-      (let ((other-dirs (mapcar #'prosecco--normalize-dir other-projects)))
-        (prosecco-switch-project
-         (project-prompt-project-name
-          "Switch to open project"
-          (lambda (root)
-            (member (prosecco--normalize-dir root) other-dirs))
-          t))))))
-
-(defun prosecco--normalize-dir (dir)
-  "Return DIR expanded and with a trailing slash, for comparing roots."
-  (file-name-as-directory (expand-file-name dir)))
+      ;; Not `project-prompt-project-name': it only offers projects in the
+      ;; known-projects list, which a project opened with plain `find-file'
+      ;; never joins, and it expands remote roots, which can connect.
+      (let* ((annotate (lambda (path)
+                         (format "  %s" (abbreviate-file-name path))))
+             (candidates (mapcar (lambda (path)
+                                   (cons (file-name-nondirectory
+                                          (directory-file-name path))
+                                         path))
+                                 other-projects))
+             (selected (completing-read
+                        "Switch to open project: "
+                        (lambda (string pred action)
+                          (if (eq action 'metadata)
+                              `(metadata
+                                (annotation-function . ,(lambda (name)
+                                                          (funcall annotate (cdr (assoc name candidates))))))
+                            (complete-with-action action candidates string pred)))
+                        nil t)))
+        (prosecco-switch-project (cdr (assoc selected candidates)))))))
 
 ;;;###autoload
 (defun prosecco-save-project ()
