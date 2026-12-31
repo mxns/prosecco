@@ -45,13 +45,24 @@
   :group 'project
   :prefix "prosecco-")
 
+(defun prosecco--own-project-dir-p (dir root)
+  "Non-nil if the project of DIR has ROOT as its root.
+ROOT is an expanded directory name.  A directory inside a project nested
+under ROOT (a separate repository checked out inside it) belongs to that
+nested project, so this returns nil for it, unlike a plain path prefix
+check or `project-buffers'."
+  (when-let* ((project (project-current nil dir)))
+    (equal (file-name-as-directory (expand-file-name (project-root project)))
+           root)))
+
 ;;;###autoload
 (defun prosecco-switch-project (&optional project-path)
   "Switch to the most recently used buffer in the target project.
 If PROJECT-PATH is not provided, uses `project-current-directory-override'
 if set (when called via `project-switch-project'), otherwise prompts.
 
-Falls back through: recent buffer → recent file → projectfind-file."
+Falls back through: recent buffer → recent file → `project-find-file'.
+The project is added to the list of known projects."
   (interactive
    (list (unless project-current-directory-override
            (project-prompt-project-dir))))
@@ -62,22 +73,38 @@ Falls back through: recent buffer → recent file → projectfind-file."
   (let* ((expanded-project-path
           (file-name-as-directory (expand-file-name project-path)))
          (project (project-current nil expanded-project-path))
-         ;; `project-buffers' keeps the most-recently-used order.
+         ;; The project's real root: a subdirectory may have been chosen.
+         (root (if project
+                   (file-name-as-directory
+                    (expand-file-name (project-root project)))
+                 expanded-project-path))
+         ;; `project-buffers' keeps the most-recently-used order.  It also
+         ;; returns buffers of projects nested inside this one, so check
+         ;; each candidate's own project.
          (most-recent-buffer
           (and project
-               (seq-find #'buffer-file-name (project-buffers project)))))
+               (seq-find (lambda (buf)
+                           (and (buffer-file-name buf)
+                                (prosecco--own-project-dir-p
+                                 (buffer-local-value 'default-directory buf)
+                                 root)))
+                         (project-buffers project)))))
+    (when project
+      (project-remember-project project))
     (cond
      (most-recent-buffer
       (switch-to-buffer most-recent-buffer)
       (message "Switched to buffer: %s" (buffer-name most-recent-buffer)))
      (t
-      (let* ((recent-files-in-project
-              (seq-filter
-               (lambda (file)
-                 (string-prefix-p expanded-project-path
-                                  (expand-file-name file)))
-               recentf-list))
-             (most-recent-file (car recent-files-in-project)))
+      (let ((most-recent-file
+             (seq-find
+              (lambda (file)
+                (let ((file (expand-file-name file)))
+                  (and (string-prefix-p root file)
+                       (or (not project)
+                           (prosecco--own-project-dir-p
+                            (file-name-directory file) root)))))
+              recentf-list)))
 
         (if most-recent-file
             (progn
